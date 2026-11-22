@@ -1,0 +1,12 @@
+{
+  "name": "aura_core",
+  "version": "0.2.0",
+  "description": "Platform-independent Aura Terminal protocol core (pure C++17, no Arduino)",
+  "frameworks": "*",
+  "platforms": "*",
+  "build": {
+    "srcDir": ".",
+    "includeDir": ".",
+    "libLDFMode": "chain+"
+  }
+}

@@ -1,0 +1,14 @@
+# Сборка PlatformIO
+.pio/
+.pioenvs/
+.piolibdeps/
+# Python
+__pycache__/
+*.pyc
+# Редакторы и ОС
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
+# Готовые прошивки публикуются в Releases, а не в git
+*.uf2
