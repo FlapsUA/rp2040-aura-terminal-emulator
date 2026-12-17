@@ -158,6 +158,19 @@
 #define AURA_LED_MA_PER_COLOR 20
 #endif
 
+// Правка 3.4: длина и ток по каждому физическому каналу (инициализаторы массивов, первые
+// AURA_PHYSICAL_CHANNELS значений). По умолчанию все каналы одинаковые — из AURA_STRIP_LEDS и
+// AURA_LED_MA_PER_COLOR. Каждая длина 1..AURA_LEDS_PER_CHANNEL (проверяется в src/main.cpp).
+// Наборы для конкретной сборки — в include/profiles/*.h.
+#ifndef AURA_STRIP_LEDS_LIST
+#define AURA_STRIP_LEDS_LIST {AURA_STRIP_LEDS, AURA_STRIP_LEDS, AURA_STRIP_LEDS, AURA_STRIP_LEDS}
+#endif
+
+#ifndef AURA_LED_MA_PER_COLOR_LIST
+#define AURA_LED_MA_PER_COLOR_LIST \
+    {AURA_LED_MA_PER_COLOR, AURA_LED_MA_PER_COLOR, AURA_LED_MA_PER_COLOR, AURA_LED_MA_PER_COLOR}
+#endif
+
 // Яркость статусного диода 0..255 (в лимит тока не входит)
 #ifndef AURA_STATUS_LED_BRIGHTNESS
 #define AURA_STATUS_LED_BRIGHTNESS 128

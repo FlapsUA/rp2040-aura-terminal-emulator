@@ -107,9 +107,38 @@ static_assert(AURA_PHYSICAL_CHANNELS <= AURA_REPORTED_CHANNELS,
 constexpr uint8_t kChannelPins[] = AURA_CHANNEL_PINS;
 static_assert(sizeof(kChannelPins) >= AURA_PHYSICAL_CHANNELS, "в AURA_CHANNEL_PINS меньше пинов, чем каналов");
 
-// Сколько LED реально подключено к каждому физическому каналу (правка 3.3): только они рендерятся,
-// учитываются в лимите тока и выводятся. AuraLightState по-прежнему принимает все AURA_LEDS_PER_CHANNEL.
-constexpr size_t kLeds = AURA_STRIP_LEDS;
+// Длина и ток LED каждого физического канала (правки 3.3/3.4): канал c рендерится, учитывается
+// в лимите тока и выводится ровно kStripLedsInit[c] LED. AuraLightState по-прежнему принимает
+// все AURA_LEDS_PER_CHANNEL; лишнее просто не выводится.
+constexpr uint16_t kStripLedsInit[] = AURA_STRIP_LEDS_LIST;
+constexpr uint32_t kMaPerColorInit[] = AURA_LED_MA_PER_COLOR_LIST;
+static_assert(sizeof(kStripLedsInit) / sizeof(kStripLedsInit[0]) >= AURA_PHYSICAL_CHANNELS,
+              "в AURA_STRIP_LEDS_LIST меньше значений, чем физических каналов");
+static_assert(sizeof(kMaPerColorInit) / sizeof(kMaPerColorInit[0]) >= AURA_PHYSICAL_CHANNELS,
+              "в AURA_LED_MA_PER_COLOR_LIST меньше значений, чем физических каналов");
+
+// Все длины физических каналов в диапазоне 1..AURA_LEDS_PER_CHANNEL
+constexpr bool strip_leds_valid() {
+    for (size_t c = 0; c < AURA_PHYSICAL_CHANNELS; ++c) {
+        if (kStripLedsInit[c] < 1 || kStripLedsInit[c] > AURA_LEDS_PER_CHANNEL) {
+            return false;
+        }
+    }
+    return true;
+}
+static_assert(strip_leds_valid(), "каждое значение AURA_STRIP_LEDS_LIST должно быть 1..AURA_LEDS_PER_CHANNEL");
+
+// Самый длинный физический канал — размер общих буферов
+constexpr size_t max_strip_leds() {
+    size_t m = 0;
+    for (size_t c = 0; c < AURA_PHYSICAL_CHANNELS; ++c) {
+        if (kStripLedsInit[c] > m) {
+            m = kStripLedsInit[c];
+        }
+    }
+    return m;
+}
+constexpr size_t kMaxStripLeds = max_strip_leds();
 
 // Ленты: PIO0, state machine 0..3 (по одной на канал)
 Ws2812Pio g_strips[AURA_PHYSICAL_CHANNELS];
@@ -119,10 +148,30 @@ Ws2812Pio g_strips[AURA_PHYSICAL_CHANNELS];
 Ws2812Pio g_status_led;
 #endif
 
-// Общий RGB-буфер всех физических каналов подряд: лимит тока считается по нему целиком
-uint8_t g_rgb[AURA_PHYSICAL_CHANNELS * kLeds * 3];
+// RGB-буферы физических каналов: у каждого канала своя строка длиной самого длинного канала
+// (kMaxStripLeds), используются первые kStripLedsInit[c] LED
+uint8_t g_rgb[AURA_PHYSICAL_CHANNELS][kMaxStripLeds * 3];
 // Слова GRB для одного канала; драйвер копирует их к себе в show(), поэтому буфер общий
-uint32_t g_words[kLeds];
+uint32_t g_words[kMaxStripLeds];
+
+// Аргументы aura_current_scale_multi: указатели на строки g_rgb, длины и токи каналов
+const uint8_t* const kRgbRows[AURA_PHYSICAL_CHANNELS] = {
+#if AURA_PHYSICAL_CHANNELS >= 1
+    g_rgb[0],
+#endif
+#if AURA_PHYSICAL_CHANNELS >= 2
+    g_rgb[1],
+#endif
+#if AURA_PHYSICAL_CHANNELS >= 3
+    g_rgb[2],
+#endif
+#if AURA_PHYSICAL_CHANNELS >= 4
+    g_rgb[3],
+#endif
+};
+// Заполняются в setup() из первых AURA_PHYSICAL_CHANNELS значений списков
+size_t g_strip_leds[AURA_PHYSICAL_CHANNELS];
+uint32_t g_ma_per_color[AURA_PHYSICAL_CHANNELS];
 
 // Есть изменение состояния, ещё не выведенное на ленты (драйвер был занят)
 bool g_frame_pending = false;
@@ -147,19 +196,21 @@ void render_and_show() {
     const uint32_t t0 = micros();
 
     for (uint8_t c = 0; c < AURA_PHYSICAL_CHANNELS; ++c) {
-        aura_render_channel(g_light.channel(c), g_rgb + static_cast<size_t>(c) * kLeds * 3, kLeds);
+        aura_render_channel(g_light.channel(c), g_rgb[c], g_strip_leds[c]);
+        aura_scale_rgb(g_rgb[c], g_strip_leds[c], static_cast<uint8_t>(AURA_BRIGHTNESS));
     }
-    const size_t total_leds = static_cast<size_t>(AURA_PHYSICAL_CHANNELS) * kLeds;
-    aura_scale_rgb(g_rgb, total_leds, static_cast<uint8_t>(AURA_BRIGHTNESS));
-    const uint8_t scale = aura_current_scale(g_rgb, total_leds, AURA_MAX_CURRENT_MA, AURA_LED_MA_PER_COLOR);
-    aura_scale_rgb(g_rgb, total_leds, scale);
+    // Лимит тока — по всем физическим каналам сразу, у каждого своя длина и свой ток LED
+    const uint8_t scale = aura_current_scale_multi(kRgbRows, g_strip_leds, g_ma_per_color,
+                                                   AURA_PHYSICAL_CHANNELS, AURA_MAX_CURRENT_MA);
 
     for (uint8_t c = 0; c < AURA_PHYSICAL_CHANNELS; ++c) {
-        const uint8_t* src = g_rgb + static_cast<size_t>(c) * kLeds * 3;
-        for (size_t i = 0; i < kLeds; ++i) {
+        const size_t n = g_strip_leds[c];
+        uint8_t* src = g_rgb[c];
+        aura_scale_rgb(src, n, scale);
+        for (size_t i = 0; i < n; ++i) {
             g_words[i] = Ws2812Pio::pack(src[i * 3 + 0], src[i * 3 + 1], src[i * 3 + 2]);
         }
-        g_strips[c].show(g_words, kLeds);
+        g_strips[c].show(g_words, n);
     }
 
 #if AURA_STATUS_LED_PIN >= 0
@@ -219,6 +270,8 @@ void setup() {
 
     // Драйверы лент: PIO0, SM0..SM(N-1); пины — первые AURA_PHYSICAL_CHANNELS из AURA_CHANNEL_PINS
     for (uint8_t c = 0; c < AURA_PHYSICAL_CHANNELS; ++c) {
+        g_strip_leds[c] = kStripLedsInit[c];
+        g_ma_per_color[c] = kMaPerColorInit[c];
         if (!g_strips[c].init(kChannelPins[c], pio0, c)) {
             aura_log_text("LED strip init failed");
         }

@@ -353,3 +353,43 @@ Python 3, `hidapi` (`import hid`). Подкоманды:
   ровно `AURA_STRIP_LEDS` LED. Буферы приёма (`AuraLightState`) не меняются: принимаются все 120, лишние просто не выводятся.
 - `env:yd_rp2040_usb`: добавить `-DAURA_STRIP_LEDS=30`.
 - Протокол и ответы не меняются.
+
+---
+
+# Правка 3.4: 4 физических канала с разной длиной и разным током LED
+
+Сборка пользователя: лента 30 LED + вентиляторы Arctic BioniX A-RGB (16 LED, по спецификации 0,6 А при 5 В на
+вентилятор, т.е. 12,5 мА на цвет одного LED при 255). Каналы: 0 = лента (30), 1 = 3×P14 спереди (48),
+2 = 3×P12 снизу (48), 3 = 1×P14 сзади (16). Питание лент и вентиляторов от Molex.
+
+## 19. Длина и ток по каналам
+
+- `AURA_STRIP_LEDS_LIST` — инициализатор массива длин физических каналов (`{…}`), по умолчанию
+  `{ AURA_STRIP_LEDS, AURA_STRIP_LEDS, AURA_STRIP_LEDS, AURA_STRIP_LEDS }`. Используются первые `AURA_PHYSICAL_CHANNELS`.
+  Каждое значение 1..`AURA_LEDS_PER_CHANNEL` (проверка `static_assert` или `constexpr`-функцией).
+- `AURA_LED_MA_PER_COLOR_LIST` — то же для тока одного цвета LED при 255, мА; по умолчанию все `AURA_LED_MA_PER_COLOR`.
+- Поведение `main.cpp`: канал `c` рендерится, учитывается в лимите и выводится длиной `len[c]`.
+  Старый `AURA_STRIP_LEDS` остаётся значением по умолчанию для списка (сборки `yd_rp2040`, `yd_rp2040_usb` не меняются).
+
+## 20. lib/aura_core/aura_render.h — новая функция
+
+```cpp
+// Лимит тока по нескольким каналам с разным током LED.
+// est = Σ_c ( sum(байт rgb[c][0 .. 3*nleds[c])) * ma_per_color[c] / 255 ), считается в 64 битах
+// (деление на 255 — для каждого канала отдельно, целочисленно вниз, затем сумма).
+// est <= max_ma → 255; иначе floor(255 * max_ma / est). nch == 0 или все nleds == 0 → 255.
+uint8_t aura_current_scale_multi(const uint8_t* const* rgb, const size_t* nleds,
+                                 const uint32_t* ma_per_color, size_t nch, uint32_t max_ma);
+```
+При `nch == 1` результат совпадает с `aura_current_scale(rgb[0], nleds[0], max_ma, ma_per_color[0])`.
+
+## 21. Профили сборки
+
+Наборы значений для конкретной сборки — в `include/profiles/<имя>.h` (только `#define`), подключаются через
+`-include include/profiles/<имя>.h` в `build_flags` (раньше `config.h`, поэтому `#ifndef` в config.h их не перекрывает).
+
+Новый профиль `include/profiles/molex4.h` и окружение `env:yd_rp2040_molex4` (extends `yd_rp2040`):
+- `AURA_PHYSICAL_CHANNELS 4` (пины GP2..GP5);
+- `AURA_STRIP_LEDS_LIST {30, 48, 48, 16}`;
+- `AURA_LED_MA_PER_COLOR_LIST {20, 13, 13, 13}` (лента — модель 60 мА/LED; Arctic — 0,6 А/16 LED ≈ 12,5 → 13);
+- `AURA_MAX_CURRENT_MA 5000` (запас от расчётных ~6 А на белом; Molex +5 В держит больше).

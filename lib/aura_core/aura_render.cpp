@@ -64,3 +64,28 @@ void aura_scale_rgb(uint8_t* rgb, size_t nleds, uint8_t scale) {
         rgb[i] = static_cast<uint8_t>((x + 1u + (x >> 8)) >> 8);
     }
 }
+
+uint8_t aura_current_scale_multi(const uint8_t* const* rgb, const size_t* nleds,
+                                 const uint32_t* ma_per_color, size_t nch, uint32_t max_ma) {
+    if (rgb == nullptr || nleds == nullptr || ma_per_color == nullptr || nch == 0) {
+        return 255;
+    }
+    uint64_t est = 0;
+    bool any = false;
+    for (size_t c = 0; c < nch; ++c) {
+        if (rgb[c] == nullptr || nleds[c] == 0) {
+            continue;
+        }
+        any = true;
+        uint64_t sum = 0;
+        const size_t nbytes = nleds[c] * 3;
+        for (size_t i = 0; i < nbytes; ++i) {
+            sum += rgb[c][i];
+        }
+        est += sum * ma_per_color[c] / 255u;  // деление — по каждому каналу отдельно
+    }
+    if (!any || est <= max_ma) {
+        return 255;
+    }
+    return static_cast<uint8_t>(255u * static_cast<uint64_t>(max_ma) / est);
+}

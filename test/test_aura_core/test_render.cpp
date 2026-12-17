@@ -434,7 +434,198 @@ static void test_strip30_render_takes_prefix() {
     for (size_t i = 30 * 3; i < rgb.size(); ++i) TEST_ASSERT_EQUAL_HEX8(SENT, rgb[i]);
 }
 
+// ---------- Правка 3.4: несколько каналов с разной длиной и током ----------
+
+namespace {
+
+// Эталон aura_current_scale_multi по разделу 20: деление на 255 в каждом канале, затем сумма (64 бита).
+uint8_t ref_scale_multi(const uint8_t* const* rgb, const size_t* nleds, const uint32_t* ma,
+                        size_t nch, uint32_t max_ma) {
+    uint64_t est = 0;
+    bool any = false;
+    for (size_t c = 0; c < nch; ++c) {
+        if (nleds[c] == 0) continue;
+        any = true;
+        uint64_t sum = 0;
+        for (size_t i = 0; i < nleds[c] * 3; ++i) sum += rgb[c][i];
+        est += sum * ma[c] / 255;
+    }
+    if (!any) return 255;
+    if (est <= max_ma) return 255;
+    return static_cast<uint8_t>(255ull * max_ma / est);
+}
+
+// Профиль molex4 (через параметры): длины и ток каналов.
+const size_t MOLEX_LEN[4] = {30, 48, 48, 16};
+const uint32_t MOLEX_MA[4] = {20, 13, 13, 13};
+
+}  // namespace
+
+// config.h: списки длин и токов по умолчанию — все элементы равны одиночным значениям.
+static void test_cfg34_lists_default() {
+    constexpr unsigned lens[] = AURA_STRIP_LEDS_LIST;
+    constexpr unsigned mas[] = AURA_LED_MA_PER_COLOR_LIST;
+    TEST_ASSERT_EQUAL(4, sizeof(lens) / sizeof(lens[0]));
+    TEST_ASSERT_EQUAL(4, sizeof(mas) / sizeof(mas[0]));
+    TEST_ASSERT_TRUE(AURA_PHYSICAL_CHANNELS <= sizeof(lens) / sizeof(lens[0]));
+    for (size_t i = 0; i < 4; ++i) {
+        TEST_ASSERT_EQUAL(AURA_STRIP_LEDS, lens[i]);
+        TEST_ASSERT_EQUAL(AURA_LED_MA_PER_COLOR, mas[i]);
+        TEST_ASSERT_TRUE(lens[i] >= 1 && lens[i] <= AURA_LEDS_PER_CHANNEL);
+    }
+}
+
+// nch == 0 → 255; все nleds == 0 → 255 (даже при лимите 0).
+static void test_multi_empty() {
+    uint8_t buf[6] = {255, 255, 255, 255, 255, 255};
+    const uint8_t* rgb[2] = {buf, buf};
+    size_t n0[2] = {0, 0};
+    uint32_t ma[2] = {20, 13};
+    TEST_ASSERT_EQUAL_UINT8(255, aura_current_scale_multi(rgb, n0, ma, 0, 3000));
+    TEST_ASSERT_EQUAL_UINT8(255, aura_current_scale_multi(rgb, n0, ma, 0, 0));
+    TEST_ASSERT_EQUAL_UINT8(255, aura_current_scale_multi(rgb, n0, ma, 2, 3000));
+    TEST_ASSERT_EQUAL_UINT8(255, aura_current_scale_multi(rgb, n0, ma, 2, 0));
+}
+
+// nch == 1 совпадает с aura_current_scale на случайных кадрах и разных лимитах/токах.
+static void test_multi_single_matches_scale() {
+    uint32_t x = 777;
+    std::vector<uint8_t> buf(LEDS * 3);
+    const uint32_t limits[] = {0, 1, 400, 3000, 7199, 7200, 100000};
+    const uint32_t mas[] = {1, 13, 20, 60};
+    const size_t lens[] = {1, 16, 30, LEDS};
+    for (int iter = 0; iter < 20; ++iter) {
+        for (auto& v : buf) {
+            x = x * 1103515245u + 12345u;
+            v = static_cast<uint8_t>(x >> 16);
+        }
+        const uint8_t* rgb[1] = {buf.data()};
+        for (size_t n : lens)
+            for (uint32_t m : mas)
+                for (uint32_t lim : limits) {
+                    size_t nl[1] = {n};
+                    uint32_t ma[1] = {m};
+                    TEST_ASSERT_EQUAL_UINT8(aura_current_scale(buf.data(), n, lim, m),
+                                            aura_current_scale_multi(rgb, nl, ma, 1, lim));
+                }
+    }
+}
+
+// Деление на 255 — по каждому каналу отдельно: 2 канала с суммой 25 при 20 мА дают est = 1 + 1 = 2
+// (а не 50*20/255 = 3). При лимите 2 → 255, при лимите 1 → floor(255*1/2) = 127.
+static void test_multi_per_channel_division() {
+    uint8_t a[3] = {25, 0, 0}, b[3] = {0, 25, 0};
+    const uint8_t* rgb[2] = {a, b};
+    size_t nl[2] = {1, 1};
+    uint32_t ma[2] = {20, 20};
+    TEST_ASSERT_EQUAL_UINT8(255, aura_current_scale_multi(rgb, nl, ma, 2, 2));
+    TEST_ASSERT_EQUAL_UINT8(127, aura_current_scale_multi(rgb, nl, ma, 2, 1));
+}
+
+// Ровно на лимите → 255; чуть выше → floor.
+static void test_multi_at_and_above_limit() {
+    // Канал 0: 30 белых @20 = 1800; канал 1: 48 белых @13 = 48*3*255*13/255 = 1872. Итого 3672.
+    std::vector<uint8_t> c0(30 * 3, 255), c1(48 * 3, 255);
+    const uint8_t* rgb[2] = {c0.data(), c1.data()};
+    size_t nl[2] = {30, 48};
+    uint32_t ma[2] = {20, 13};
+    TEST_ASSERT_EQUAL_UINT8(255, aura_current_scale_multi(rgb, nl, ma, 2, 3672));
+    TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(255ull * 3671 / 3672),
+                            aura_current_scale_multi(rgb, nl, ma, 2, 3671));  // 254
+    TEST_ASSERT_EQUAL_UINT8(254, aura_current_scale_multi(rgb, nl, ma, 2, 3671));
+    TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(255ull * 1000 / 3672),
+                            aura_current_scale_multi(rgb, nl, ma, 2, 1000));  // 69
+}
+
+// Канал с nleds == 0 не вносит вклад; сверка с эталоном на случайных кадрах (4 канала).
+static void test_multi_matches_formula() {
+    uint32_t x = 4242;
+    std::vector<uint8_t> bufs[4];
+    for (auto& b : bufs) b.resize(LEDS * 3);
+    const uint32_t limits[] = {0, 400, 2000, 5000, 20000};
+    const size_t lens_set[3][4] = {{30, 48, 48, 16}, {120, 0, 120, 1}, {0, 0, 0, 7}};
+    for (int iter = 0; iter < 30; ++iter) {
+        for (auto& b : bufs)
+            for (auto& v : b) {
+                x = x * 1103515245u + 12345u;
+                v = static_cast<uint8_t>(x >> 16);
+            }
+        const uint8_t* rgb[4] = {bufs[0].data(), bufs[1].data(), bufs[2].data(), bufs[3].data()};
+        for (const auto& lens : lens_set) {
+            size_t nl[4] = {lens[0], lens[1], lens[2], lens[3]};
+            for (uint32_t lim : limits)
+                TEST_ASSERT_EQUAL_UINT8(ref_scale_multi(rgb, nl, MOLEX_MA, 4, lim),
+                                        aura_current_scale_multi(rgb, nl, MOLEX_MA, 4, lim));
+        }
+    }
+}
+
+// Нет переполнения: большие nleds и ma_per_color, лимит 0xFFFFFFFF.
+static void test_multi_no_overflow() {
+    const size_t n = 1000000;
+    std::vector<uint8_t> big(n * 3, 255);
+    const uint8_t* rgb[2] = {big.data(), big.data()};
+    size_t nl[2] = {n, n};
+    uint32_t ma[2] = {20, 4000000000u};
+    // Канал 0: 60e6 мА; канал 1: 765e6*4e9/255 = 1.2e16 мА.
+    uint8_t expect = ref_scale_multi(rgb, nl, ma, 2, 0xFFFFFFFFu);
+    TEST_ASSERT_EQUAL_UINT8(expect, aura_current_scale_multi(rgb, nl, ma, 2, 0xFFFFFFFFu));
+    uint32_t ma2[2] = {20, 20};  // est = 120e6
+    TEST_ASSERT_EQUAL_UINT8(255, aura_current_scale_multi(rgb, nl, ma2, 2, 0xFFFFFFFFu));
+    TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(255ull * 119999999u / 120000000u),
+                            aura_current_scale_multi(rgb, nl, ma2, 2, 119999999u));  // 254
+}
+
+// Функция не пишет в rgb.
+static void test_multi_does_not_modify() {
+    std::vector<uint8_t> c0(30 * 3), c1(48 * 3);
+    for (size_t i = 0; i < c0.size(); ++i) c0[i] = static_cast<uint8_t>(i * 7);
+    for (size_t i = 0; i < c1.size(); ++i) c1[i] = static_cast<uint8_t>(i * 11 + 3);
+    std::vector<uint8_t> k0 = c0, k1 = c1;
+    const uint8_t* rgb[2] = {c0.data(), c1.data()};
+    size_t nl[2] = {30, 48};
+    uint32_t ma[2] = {20, 13};
+    aura_current_scale_multi(rgb, nl, ma, 2, 100);
+    TEST_ASSERT_EQUAL_HEX8_ARRAY(k0.data(), c0.data(), c0.size());
+    TEST_ASSERT_EQUAL_HEX8_ARRAY(k1.data(), c1.data(), c1.size());
+}
+
+// Сценарий molex4: всё белое → est 6168 → scale floor(255*5000/6168) = 206; после масштабирования ≤ 5000.
+static void test_molex4_all_white() {
+    std::vector<uint8_t> bufs[4];
+    for (size_t c = 0; c < 4; ++c) bufs[c].assign(MOLEX_LEN[c] * 3, 255);
+    const uint8_t* rgb[4] = {bufs[0].data(), bufs[1].data(), bufs[2].data(), bufs[3].data()};
+    uint64_t est = 0;
+    for (size_t c = 0; c < 4; ++c) est += est_ma(bufs[c].data(), MOLEX_LEN[c], MOLEX_MA[c]);
+    TEST_ASSERT_EQUAL_UINT64(6168, est);  // 1800 + 1872 + 1872 + 624
+    uint8_t k = aura_current_scale_multi(rgb, MOLEX_LEN, MOLEX_MA, 4, 5000);
+    TEST_ASSERT_EQUAL_UINT8(206, k);
+    for (size_t c = 0; c < 4; ++c) aura_scale_rgb(bufs[c].data(), MOLEX_LEN[c], k);
+    uint64_t after = 0;
+    for (size_t c = 0; c < 4; ++c) after += est_ma(bufs[c].data(), MOLEX_LEN[c], MOLEX_MA[c]);
+    TEST_ASSERT_TRUE(after <= 5000);
+    TEST_ASSERT_EQUAL_UINT8(255, aura_current_scale_multi(rgb, MOLEX_LEN, MOLEX_MA, 4, 5000));
+}
+
+// Сценарий molex4: белая только лента (канал 0), вентиляторы чёрные → 1800 ≤ 5000 → 255.
+static void test_molex4_only_strip_white() {
+    std::vector<uint8_t> bufs[4];
+    for (size_t c = 0; c < 4; ++c) bufs[c].assign(MOLEX_LEN[c] * 3, c == 0 ? 255 : 0);
+    const uint8_t* rgb[4] = {bufs[0].data(), bufs[1].data(), bufs[2].data(), bufs[3].data()};
+    TEST_ASSERT_EQUAL_UINT8(255, aura_current_scale_multi(rgb, MOLEX_LEN, MOLEX_MA, 4, 5000));
+}
+
 void run_render_tests() {
+    RUN_TEST(test_cfg34_lists_default);
+    RUN_TEST(test_multi_empty);
+    RUN_TEST(test_multi_single_matches_scale);
+    RUN_TEST(test_multi_per_channel_division);
+    RUN_TEST(test_multi_at_and_above_limit);
+    RUN_TEST(test_multi_matches_formula);
+    RUN_TEST(test_multi_no_overflow);
+    RUN_TEST(test_multi_does_not_modify);
+    RUN_TEST(test_molex4_all_white);
+    RUN_TEST(test_molex4_only_strip_white);
     RUN_TEST(test_strip_leds_default);
     RUN_TEST(test_strip30_armoury_frame_90_white);
     RUN_TEST(test_strip30_render_takes_prefix);
