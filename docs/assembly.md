@@ -211,8 +211,8 @@ YD-RP2040 саморезами не крепится: её держат напр
 
 ## 7. Прошивка и Armoury Crate
 
-1. Соберите профиль на 4 канала: `pio run -e yd_rp2040_molex4`.
-   Файл появится в `.pio/build/yd_rp2040_molex4/firmware.uf2`.
+1. Скачайте `aura-terminal-yd-rp2040-molex4.uf2` из [Releases](../../../releases/latest) (каналы 2–4 с нагрузкой не проверялись)
+   или соберите сами: `pio run -e yd_rp2040_molex4`, файл появится в `.pio/build/yd_rp2040_molex4/firmware.uf2`.
 2. На плате зажмите BOOT, коротко нажмите RST, отпустите BOOT. Скопируйте файл на диск RPI-RP2.
 3. В Armoury Crate на странице Aura Terminal задайте число светодиодов: 30 / 48 / 48 / 16.
 
