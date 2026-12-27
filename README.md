@@ -9,6 +9,10 @@
 ![OpenRGB](https://img.shields.io/badge/OpenRGB-Direct-green)
 ![License](https://img.shields.io/badge/license-MIT-lightgrey)
 
+<img src="docs/images/build-photo.jpg" alt="ПК с 7 вентиляторами ARGB, подсветкой управляет Armoury Crate" width="420">
+
+*Собранное устройство в работе: 7 вентиляторов Arctic BioniX A-RGB, эффект «Радуга» из Armoury Crate.*
+
 > **Неофициальный проект.** Не связан с ASUSTeK Computer Inc., не одобрен и не поддерживается ею.
 > ASUS, ROG, Aura, Aura Sync и Armoury Crate — товарные знаки ASUSTeK Computer Inc. и используются только для
 > описания совместимости. Прошивка использует идентификаторы USB `0B05:1889`, чтобы программы ASUS и OpenRGB
